@@ -67,12 +67,26 @@ export function realInstabox(opts: InstaboxOptions): MachineProvider {
   async function request(method: string, path: string, body?: unknown, extra: { headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<any> {
     const headers: Record<string, string> = { "X-API-Key": opts.apiKey, accept: "application/json", ...extra.headers };
     if (body !== undefined) headers["content-type"] = "application/json";
-    const res = await fetchFn(`${base}${path}`, {
+    const init = {
       method,
       headers,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(extra.timeoutMs ?? MINUTE),
-    });
+    };
+    let res: Response;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await fetchFn(`${base}${path}`, init);
+        break;
+      } catch (e) {
+        // An exec may already be running unless DNS or connection setup failed.
+        const cause = e instanceof Error ? e.cause : undefined;
+        const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
+        if (attempt >= 2 || (code !== "UND_ERR_CONNECT_TIMEOUT" && code !== "EAI_AGAIN")) throw e;
+        await sleep(500 * 2 ** attempt);
+        init.signal.throwIfAborted();
+      }
+    }
     const text = await res.text();
     let parsed: any;
     try {

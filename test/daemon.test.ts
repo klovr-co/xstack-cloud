@@ -261,6 +261,44 @@ test("a ref that cannot be fetched cancels the ticket and keeps the machine", as
   assert.equal(t1.lease.machineId, "sb-1");
 });
 
+test("a missing branch does not strand the next queued checkout on the same machine", async (t) => {
+  const h = await harness(t, { perRepoCap: 1 });
+  const first = await h.api("/acquire", { repo: REPO, ref: "main", holder: "a" });
+  await h.daemon.settled();
+  const { lease } = await h.api("/wait", { ticketId: first.ticketId, maxSeconds: 0 });
+  h.provider.on.reset = (_m, args) => args[1] === "missing" ? { stdout: "", stderr: "missing ref", exitCode: 10 } : undefined;
+  const bad = await h.api("/acquire", { repo: REPO, ref: "missing", holder: "b" });
+  const next = await h.api("/acquire", { repo: REPO, ref: "main", holder: "c" });
+  await h.api("/release", { leaseId: lease.leaseId });
+  await h.daemon.settled();
+  assert.equal((await h.api("/wait", { ticketId: bad.ticketId, maxSeconds: 0 })).status, "cancelled");
+  const result = await h.api("/wait", { ticketId: next.ticketId, maxSeconds: 0 });
+  assert.equal(result.status, "granted");
+  assert.equal(result.lease.machineId, lease.machineId);
+});
+
+test("a cancelled checkout finishes before the next lease uses the workspace", async (t) => {
+  const h = await harness(t, { perRepoCap: 1 });
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const exec = h.provider.exec.bind(h.provider);
+  h.provider.exec = async (id, cmd) => {
+    if (cmd[2].includes("# t3lizard:reset\n") && cmd.at(-1) === "slow") {
+      started.resolve();
+      await finish.promise;
+    }
+    return exec(id, cmd);
+  };
+  const slow = await h.api("/acquire", { repo: REPO, ref: "slow", holder: "a" });
+  await started.promise;
+  const next = await h.api("/acquire", { repo: REPO, ref: "main", holder: "b" });
+  await h.api("/release", { ticketId: slow.ticketId });
+  assert.equal((await h.api("/wait", { ticketId: next.ticketId, maxSeconds: 0 })).status, "queued");
+  finish.resolve();
+  await h.daemon.settled();
+  assert.equal((await h.api("/wait", { ticketId: next.ticketId, maxSeconds: 0 })).status, "granted");
+});
+
 test("an expired lease is kept while the machine has a busy thread, then freed", async (t) => {
   const h = await harness(t, { leaseMinutes: 30, idleCloseMinutes: 60 });
   const t0 = await h.api("/acquire", { repo: REPO, ref: "main", holder: "a" });

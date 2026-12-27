@@ -125,6 +125,32 @@ test("an argv over InstaBox's 64 KiB cap goes through stdin and still reaches th
   assert.deepEqual(calls[1].body, { argv: ["true"], timeoutSeconds: 120 });
 });
 
+const connectionFailure = (code: string) => new TypeError("fetch failed", { cause: Object.assign(new Error(), { code }) });
+
+test("exec recovers when DNS and then the connection time out before sending the command", async () => {
+  const failures = ["EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"];
+  const { provider } = api(() => {
+    const code = failures.shift();
+    if (code) throw connectionFailure(code);
+    return ran("checks passed");
+  });
+  assert.equal((await provider.exec("mc_1", ["run-checks"])).stdout, "checks passed");
+});
+
+test("a persistent connection failure stops after three attempts with the original error", async () => {
+  const failure = connectionFailure("UND_ERR_CONNECT_TIMEOUT");
+  const { provider, calls } = api(() => { throw failure; });
+  await assert.rejects(provider.list(), (e) => e === failure);
+  assert.equal(calls.length, 3);
+});
+
+test("a reset after sending a command never runs it twice", async () => {
+  const failure = connectionFailure("ECONNRESET");
+  const { provider, calls } = api(() => { throw failure; });
+  await assert.rejects(provider.exec("mc_1", ["run-checks"]), (e) => e === failure);
+  assert.equal(calls.length, 1);
+});
+
 test("a quota error sent after the keepalive 200 is not retried: the command may already have run", async () => {
   const { provider, calls } = api(() => ({ body: { error: { code: "quota_exceeded", message: "too many" }, status: 429 } }));
   await assert.rejects(provider.exec("mc_1", ["rm", "-rf", "build"]), (e: Error) => !(e instanceof ProviderLimitError) && /429 quota_exceeded/.test(e.message));
