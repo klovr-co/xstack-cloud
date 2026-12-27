@@ -340,9 +340,7 @@ export class Daemon {
       const t = this.ticket(req.ticketId);
       if (t.status === "queued") {
         this.endTicket(t, "cancelled", "cancelled by holder");
-        for (const m of Object.values(this.state.machines)) {
-          if (m.phase.kind === "resetting" && m.phase.ticketId === t.id) m.phase = { kind: "idle", since: this.deps.now() };
-        }
+        // A checkout already in flight still owns the workspace until grant finishes.
         this.step();
         return { released: true };
       }
@@ -694,7 +692,7 @@ export class Daemon {
         return;
       case "grant":
         this.state.machines[a.machineId].phase = { kind: "resetting", ticketId: a.ticketId };
-        this.launch(`grant:${a.machineId}`, () => this.grant(a.ticketId, a.machineId));
+        this.launch(`grant:${a.machineId}:${a.ticketId}`, () => this.grant(a.ticketId, a.machineId));
         return;
       case "create":
         this.create(a.repo, a.size);
